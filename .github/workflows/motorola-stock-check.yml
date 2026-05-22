@@ -1,0 +1,37 @@
+name: Motorola Razr Fold Stock Check
+
+on:
+  schedule:
+    # Every 2 hours (GitHub Actions uses UTC)
+    - cron: '0 */2 * * *'
+  # Allow manual trigger from Actions tab
+  workflow_dispatch:
+
+jobs:
+  check-stock:
+    name: Check Motorola Razr Fold Availability
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip install playwright
+
+      - name: Install Playwright Chromium browser
+        run: playwright install chromium --with-deps
+
+      - name: Run stock check and send email report
+        env:
+          EMAIL_TO: shyam0191@gmail.com
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: python scripts/check_motorola_stock.py

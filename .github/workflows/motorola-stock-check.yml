@@ -4,7 +4,6 @@ on:
   schedule:
     # Every 2 hours (UTC)
     - cron: '0 */2 * * *'
-  # Manual trigger from the Actions tab
   workflow_dispatch:
 
 jobs:
@@ -34,3 +33,11 @@ jobs:
           WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
           CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
         run: python scripts/check_motorola_stock.py
+
+      - name: Upload page screenshot (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-screenshot
+          path: page_screenshot.png
+          retention-days: 3

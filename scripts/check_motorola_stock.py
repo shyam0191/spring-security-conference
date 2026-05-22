@@ -2,11 +2,15 @@
 """
 Motorola Razr Fold - All variants stock checker for Motorola India.
 Runs via GitHub Actions every 2 hours and sends a WhatsApp message via CallMeBot.
+
+Known variants (as of May 2026):
+  - 12GB RAM + 256GB  |  Pantone Blackened Blue / Pantone Lily White     | ₹1,49,999
+  - 16GB RAM + 512GB  |  Pantone Blackened Blue / Pantone Lily White     | ₹1,59,999
+  - 16GB RAM + 512GB  |  FIFA World Cup 26 Edition                       | ₹1,69,999
 """
 
 import os
 import json
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -15,125 +19,184 @@ from datetime import datetime, timezone, timedelta
 
 from playwright.sync_api import sync_playwright
 
-PRODUCT_URL = "https://www.motorola.in/smartphones-motorola-razr-fold/p?idsku=646"
+BASE_URL = "https://www.motorola.in/smartphones-motorola-razr-fold/p?idsku=646"
 
-# Set via GitHub Secrets
-WHATSAPP_PHONE = os.environ.get("WHATSAPP_PHONE", "")   # e.g. 919876543210 (no + or spaces)
+WHATSAPP_PHONE = os.environ.get("WHATSAPP_PHONE", "")
 CALLMEBOT_APIKEY = os.environ.get("CALLMEBOT_APIKEY", "")
 
 
-def scrape_variants(page):
-    """Load product page and scrape all SKU variants with availability."""
-    page.goto(PRODUCT_URL, wait_until="networkidle", timeout=60000)
-
-    # Dismiss cookie / consent banners if present
-    for label in ["Accept", "Accept All", "I Agree", "OK"]:
+def dismiss_overlays(page):
+    for label in ["Accept All", "Accept", "I Agree", "OK", "Close"]:
         try:
             page.click(f"button:has-text('{label}')", timeout=2000)
-            break
+            return
         except Exception:
             pass
 
-    # Wait for product content
+
+def get_availability(page):
+    """Return availability string based on page buttons."""
+    for label in ["Add to Cart", "Buy Now", "Add To Cart"]:
+        try:
+            btn = page.query_selector(f"button:has-text('{label}')")
+            if btn and btn.is_enabled():
+                return "IN STOCK ✅"
+        except Exception:
+            pass
+    for label in ["Notify Me", "Out of Stock", "Sold Out", "Currently Unavailable"]:
+        try:
+            el = page.query_selector(
+                f"button:has-text('{label}'), [class*='out-of-stock'], [class*='notify-me']"
+            )
+            if el:
+                return "OUT OF STOCK ❌"
+        except Exception:
+            pass
+    return "UNKNOWN ⚠️"
+
+
+def get_price(page):
+    for sel in [
+        ".selling-price", ".final-price",
+        "[class*='price'] .amount",
+        "[data-testid='price']",
+        "[class*='pdp-price']",
+        "[class*='product-price']",
+    ]:
+        try:
+            el = page.query_selector(sel)
+            if el:
+                txt = el.inner_text().strip()
+                if txt and ("₹" in txt or any(c.isdigit() for c in txt)):
+                    return txt
+        except Exception:
+            pass
+    return "N/A"
+
+
+def find_variant_buttons(page):
+    """
+    Return a list of (label, element) for every clickable variant tile
+    found on the page (RAM/storage selectors, colour swatches, etc.).
+    """
+    candidates = [
+        # RAM / storage tiles
+        "[class*='sku-selector'] button",
+        "[class*='sku-option'] button",
+        "[class*='variant-selector'] button",
+        "[class*='storage-selector'] button",
+        "[class*='memory-selector'] button",
+        # Colour swatches
+        "[class*='color-selector'] button",
+        "[class*='swatch'] button",
+        "[class*='colour'] button",
+        # Generic product-option tiles
+        "[class*='product-option'] button",
+        "[class*='pdp-option'] button",
+        ".product-options button",
+    ]
+
+    for sel in candidates:
+        buttons = page.query_selector_all(sel)
+        if len(buttons) > 1:
+            results = []
+            for btn in buttons:
+                try:
+                    label = (
+                        btn.inner_text().strip()
+                        or btn.get_attribute("aria-label")
+                        or btn.get_attribute("data-sku")
+                        or btn.get_attribute("title")
+                        or "—"
+                    ).strip()
+                    results.append((label, btn))
+                except Exception:
+                    results.append(("—", btn))
+            return results
+
+    return []
+
+
+def scrape_all_variants(page):
+    """
+    Navigate to the product page, discover every variant, click each one,
+    and return a list of dicts with label / price / availability.
+    """
+    page.goto(BASE_URL, wait_until="networkidle", timeout=60000)
+    dismiss_overlays(page)
+
     try:
-        page.wait_for_selector(
-            ".product-details, .pdp-main, [data-testid='pdp'], .product-name, h1",
-            timeout=30000,
-        )
+        page.wait_for_selector("h1, .product-name, [class*='product-title']", timeout=30000)
     except Exception:
         pass
 
-    def get_availability():
-        for label in ["Add to Cart", "Buy Now", "Add To Cart"]:
-            try:
-                btn = page.query_selector(f"button:has-text('{label}')")
-                if btn and btn.is_enabled():
-                    return "IN STOCK ✅"
-            except Exception:
-                pass
-        for label in ["Notify Me", "Out of Stock", "Sold Out", "Currently Unavailable"]:
-            try:
-                el = page.query_selector(
-                    f"button:has-text('{label}'), "
-                    f"[class*='out-of-stock'], [class*='notify-me']"
-                )
-                if el:
-                    return "OUT OF STOCK ❌"
-            except Exception:
-                pass
-        return "UNKNOWN ⚠️"
+    page_title = page.title().replace("| Motorola India", "").strip()
 
-    def get_price():
-        for sel in [
-            ".selling-price", ".final-price",
-            "[class*='price'] .amount",
-            "[data-testid='price']",
-            "[class*='price']:not([class*='original'])",
-        ]:
-            try:
-                el = page.query_selector(sel)
-                if el:
-                    txt = el.inner_text().strip()
-                    if txt and ("₹" in txt or any(c.isdigit() for c in txt)):
-                        return txt
-            except Exception:
-                pass
-        return "N/A"
-
-    def get_variant_label(btn):
-        try:
-            label = btn.inner_text().strip()
-            if label:
-                return label
-            return (
-                btn.get_attribute("aria-label")
-                or btn.get_attribute("data-sku")
-                or "Variant"
-            ).strip()
-        except Exception:
-            return "Variant"
-
-    # Find SKU/variant buttons (storage / RAM tiles)
-    sku_buttons = []
-    for sel in [
-        ".sku-selector button", ".variant-selector button",
-        ".swatch-container button", "[class*='sku'] button",
-        "[class*='variant'] button", "[class*='storage'] button",
-        "[class*='memory'] button", ".product-options button",
-    ]:
-        buttons = page.query_selector_all(sel)
-        if buttons:
-            sku_buttons = buttons
-            break
+    # ── Try to find a storage/RAM selector first ──────────────────────────
+    storage_btns = find_variant_buttons(page)
 
     variants = []
 
-    if not sku_buttons:
-        # Single-variant page fallback
+    if not storage_btns:
+        # No variant selector found — single variant or fully dynamic page
         variants.append({
-            "label": page.title().replace(" | Motorola India", "").strip(),
-            "price": get_price(),
-            "availability": get_availability(),
+            "variant": page_title or "Motorola Razr Fold",
+            "price": get_price(page),
+            "availability": get_availability(page),
         })
-    else:
-        for btn in sku_buttons:
-            label = get_variant_label(btn)
-            try:
-                btn.click()
-                page.wait_for_load_state("networkidle", timeout=8000)
-            except Exception:
-                pass
+        return variants
+
+    for label, btn in storage_btns:
+        try:
+            btn.scroll_into_view_if_needed()
+            btn.click()
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:
+            pass
+
+        # After clicking a storage/RAM tile, look for colour swatches
+        colour_btns = []
+        for sel in [
+            "[class*='color-selector'] button",
+            "[class*='colour'] button",
+            "[class*='swatch'] button",
+        ]:
+            swatches = page.query_selector_all(sel)
+            if len(swatches) > 1:
+                colour_btns = swatches
+                break
+
+        if colour_btns:
+            for swatch in colour_btns:
+                try:
+                    colour_label = (
+                        swatch.get_attribute("aria-label")
+                        or swatch.get_attribute("title")
+                        or swatch.inner_text().strip()
+                        or "—"
+                    ).strip()
+                    swatch.scroll_into_view_if_needed()
+                    swatch.click()
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                except Exception:
+                    colour_label = "—"
+
+                variants.append({
+                    "variant": f"{label} — {colour_label}",
+                    "price": get_price(page),
+                    "availability": get_availability(page),
+                })
+        else:
             variants.append({
-                "label": label,
-                "price": get_price(),
-                "availability": get_availability(),
+                "variant": label,
+                "price": get_price(page),
+                "availability": get_availability(page),
             })
 
     return variants
 
 
 def build_whatsapp_message(variants, timestamp, error=None):
-    """Build a compact plain-text WhatsApp message."""
     lines = [
         "📱 *Motorola Razr Fold – Stock Report*",
         f"🕐 {timestamp}",
@@ -141,28 +204,26 @@ def build_whatsapp_message(variants, timestamp, error=None):
     ]
 
     any_in_stock = any("IN STOCK" in v["availability"] for v in variants)
-
     if any_in_stock:
         lines.insert(0, "🚨 *ALERT: STOCK AVAILABLE!*\n")
 
     for v in variants:
-        lines.append(f"• *{v['label']}*")
-        lines.append(f"  Price: {v['price']}")
-        lines.append(f"  Status: {v['availability']}")
+        lines.append(f"• *{v['variant']}*")
+        lines.append(f"  Price : {v['price']}")
+        lines.append(f"  Stock : {v['availability']}")
         lines.append("")
 
-    lines.append(f"🔗 {PRODUCT_URL}")
+    lines.append(f"🔗 {BASE_URL}")
 
     if error:
-        lines.append(f"\n⚠️ Note: Scraper hit an issue — data may be partial.\n{error[:200]}")
+        lines.append(f"\n⚠️ Scraper issue (data may be partial):\n{error[:200]}")
 
     return "\n".join(lines)
 
 
 def send_whatsapp(message):
-    """Send WhatsApp message via CallMeBot API."""
     if not WHATSAPP_PHONE or not CALLMEBOT_APIKEY:
-        print("WhatsApp credentials not set — printing message only.")
+        print("WhatsApp credentials not configured — message below:")
         print(message)
         return
 
@@ -175,15 +236,14 @@ def send_whatsapp(message):
     for attempt in range(3):
         try:
             with urllib.request.urlopen(url, timeout=15) as resp:
-                body = resp.read().decode()
-                print(f"CallMeBot response: {body[:200]}")
-                return
+                print(f"CallMeBot: {resp.read().decode()[:200]}")
+            return
         except Exception as e:
             print(f"Attempt {attempt + 1} failed: {e}")
             if attempt < 2:
                 time.sleep(3)
 
-    print("Failed to send WhatsApp message after 3 attempts.")
+    print("All 3 attempts failed — WhatsApp message not sent.")
 
 
 def main():
@@ -211,19 +271,22 @@ def main():
                 ),
                 locale="en-IN",
                 timezone_id="Asia/Kolkata",
-                viewport={"width": 1280, "height": 800},
+                viewport={"width": 1280, "height": 900},
             )
             context.add_init_script(
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
             )
             page = context.new_page()
-            variants = scrape_variants(page)
+            variants = scrape_all_variants(page)
+
+            # Save a screenshot for debugging in Actions artifacts
+            page.screenshot(path="page_screenshot.png", full_page=True)
             browser.close()
 
     except Exception as e:
         error_msg = str(e)
         traceback.print_exc()
-        variants = [{"label": "Page load failed", "price": "N/A", "availability": "UNKNOWN ⚠️"}]
+        variants = [{"variant": "Page load failed", "price": "N/A", "availability": "UNKNOWN ⚠️"}]
 
     print(json.dumps(variants, indent=2))
 

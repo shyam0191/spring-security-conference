@@ -2,9 +2,9 @@ name: Motorola Razr Fold Stock Check
 
 on:
   schedule:
-    # Every 2 hours (GitHub Actions uses UTC)
+    # Every 2 hours (UTC)
     - cron: '0 */2 * * *'
-  # Allow manual trigger from Actions tab
+  # Manual trigger from the Actions tab
   workflow_dispatch:
 
 jobs:
@@ -29,9 +29,8 @@ jobs:
       - name: Install Playwright Chromium browser
         run: playwright install chromium --with-deps
 
-      - name: Run stock check and send email report
+      - name: Run stock check and send WhatsApp notification
         env:
-          EMAIL_TO: shyam0191@gmail.com
-          GMAIL_USER: ${{ secrets.GMAIL_USER }}
-          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
         run: python scripts/check_motorola_stock.py
